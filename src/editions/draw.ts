@@ -1,5 +1,10 @@
 import type { DivisionList, Seat } from "../field/admissions.js";
 
+export interface MatchQualifier {
+  match: string;
+  state: "pending" | "conflict";
+}
+
 export interface Match {
   division: string;
   position: number;
@@ -7,8 +12,9 @@ export interface Match {
   away: number;
   homeEntrant: string | null;
   awayEntrant: string | null;
-  state: "contest" | "advance" | "open";
+  state: "contest" | "advance" | "open" | "pending";
   advances: string | null;
+  qualifier: MatchQualifier | null;
 }
 
 export function seedOrder(size: number): number[] {
@@ -26,9 +32,35 @@ function participant(seat: Seat): string | null {
   return seat.entry?.id ?? null;
 }
 
+/** 仍在确认期或存在版本冲突的资格位：对面参赛者不得被显示为轮空晋级。 */
+function pendingQualifier(seat: Seat): MatchQualifier | null {
+  const qualifier = seat.qualifier;
+  if (!qualifier) {
+    return null;
+  }
+  if (qualifier.state === "pending" || qualifier.state === "conflict") {
+    return { match: qualifier.match, state: qualifier.state };
+  }
+  return null;
+}
+
 function match(division: string, position: number, home: Seat, away: Seat): Match {
   const homeEntrant = participant(home);
   const awayEntrant = participant(away);
+  const qualifier = pendingQualifier(home) ?? pendingQualifier(away);
+  if (qualifier) {
+    return {
+      division,
+      position,
+      home: home.number,
+      away: away.number,
+      homeEntrant,
+      awayEntrant,
+      state: "pending",
+      advances: null,
+      qualifier,
+    };
+  }
   return {
     division,
     position,
@@ -38,6 +70,7 @@ function match(division: string, position: number, home: Seat, away: Seat): Matc
     awayEntrant,
     state: homeEntrant && awayEntrant ? "contest" : homeEntrant || awayEntrant ? "advance" : "open",
     advances: homeEntrant && awayEntrant ? null : homeEntrant ?? awayEntrant,
+    qualifier: null,
   };
 }
 
@@ -61,6 +94,12 @@ export function buildDraw(list: DivisionList): Match[] {
 
 export function drawNotice(match: Match): string {
   const label = match.division + "/" + match.position;
+  if (match.state === "pending" && match.qualifier) {
+    const waiting = match.homeEntrant ?? match.awayEntrant;
+    const statusText = match.qualifier.state === "conflict" ? "结果冲突，留经办方" : "待定";
+    return label + " 资格场 " + match.qualifier.match + " " + statusText +
+      (waiting ? "（对面 " + waiting + " 不显示轮空）" : "");
+  }
   if (match.state === "open") {
     return label + " 尚无双方确认";
   }

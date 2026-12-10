@@ -8,6 +8,16 @@ export interface Check {
   path?: string;
 }
 
+/**
+ * 旧档案只按签发时记录在 sheet.sources 里的原件复算（标签 + 整文件摘要一致）。
+ * 之后才补进清单的新原件不会进入旧档案的重建；再叠加签发分钟截点，
+ * 后到的资格结果同样不能改写旧档案。
+ */
+function scopeToIssuedSources(files: InputFile[], sources: Release["sheet"]["sources"]): InputFile[] {
+  const recorded = new Map(sources.map(source => [source.name, source.sha256]));
+  return files.filter(file => recorded.get(file.name) === file.hash);
+}
+
 function difference(expected: unknown, actual: unknown, path: string): string | undefined {
   if (expected === actual) {
     return;
@@ -53,7 +63,9 @@ function comparison(actual: Release, expected: Release): Check {
 export function verify(raw: unknown, files: InputFile[]): { verified: boolean; checks: Check[]; rebuilt: Document } {
   const supplied = readDocument(raw);
   const first = supplied.releases[0];
-  const report = inspect(first.sheet.rules, files);
+  // 旧档案按签发当时的材料清单与截点复算：新增原件与更晚到达的资格结果都不参与。
+  const replayFiles = scopeToIssuedSources(files, first.sheet.sources);
+  const report = inspect(first.sheet.rules, replayFiles, first.sheet.minute);
   let rebuilt = { releases: [issue(report, first.sheet.name, first.sheet.minute)] };
   const checks = [comparison(first, rebuilt.releases[0])];
   for (const release of supplied.releases.slice(1)) {

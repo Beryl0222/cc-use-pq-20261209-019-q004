@@ -21,6 +21,71 @@ export type Command = EntryFields & (
   | { action: "withdraw" }
 );
 
+export const QUAL_RECORD_KINDS = new Set([
+  "qual", "qualify", "qualification", "qualifier", "qualResult", "qual-result", "qual_match",
+  "qualifying", "qualifyingMatch", "qualificationResult", "qualifierResult",
+]);
+
+export interface QualRecord {
+  /** 归一化后的记录类别，便于审计。 */
+  kind: "qual";
+  /** 资格场号。 */
+  match: string;
+  /** 记录显式携带的组；缺省时由规则按场号归组。 */
+  division: string | null;
+  /** 胜者的已有报名编号。 */
+  winner: string;
+  /** 结果版本。 */
+  version: number;
+  /** 结果到达分钟。 */
+  at: number;
+  evidence: Evidence;
+}
+
+export function isQualRecordKind(kind: unknown): kind is string {
+  return typeof kind === "string" && QUAL_RECORD_KINDS.has(kind);
+}
+
+function qualPick(row: Record<string, unknown>, keys: readonly string[]): unknown {
+  for (const key of keys) {
+    if (row[key] !== undefined && row[key] !== null) {
+      return row[key];
+    }
+  }
+  return undefined;
+}
+
+export function qualRecord(value: Record<string, unknown>, evidence: Evidence): QualRecord {
+  const fields = [
+    "kind",
+    "match", "matchId", "matchNo", "code", "qualifier", "qual", "q", "qualifierId", "qid",
+    "division", "group",
+    "winner", "winnerId", "entrant", "id", "player", "playerId",
+    "version", "resultVersion", "rev",
+    "at", "arrivedAt", "arrivalMinute", "minute", "receivedAt",
+  ];
+  permitted(value, fields, "qualification result");
+  const match = token(
+    qualPick(value, ["match", "matchId", "matchNo", "code", "qualifier", "qualifierId", "qid", "qual", "q"]),
+    "qualifier match",
+  );
+  const winner = token(
+    qualPick(value, ["winner", "winnerId", "playerId", "entrant", "player", "id"]),
+    "qualification winner",
+  );
+  const divisionValue = qualPick(value, ["division", "group"]);
+  const division = divisionValue === undefined ? null : token(divisionValue, "qualification division");
+  const version = count(
+    qualPick(value, ["version", "resultVersion", "rev"]),
+    "result version", 1, 10000,
+  );
+  const at = count(
+    qualPick(value, ["at", "arrivedAt", "arrivalMinute", "minute", "receivedAt"]),
+    "result arrival minute", 0, MAX_MINUTE,
+  );
+  return { kind: "qual", match, division, winner, version, at, evidence };
+}
+
 export interface Header {
   event: string;
   issuer: string;
@@ -31,6 +96,7 @@ export interface InputFile {
   name: string;
   header: Header | null;
   commands: Command[];
+  quals: QualRecord[];
   faults: { code: string; message?: string; evidence?: Evidence }[];
   size: number;
   hash: string;
@@ -77,6 +143,7 @@ export class FileAdmission {
   private readonly body = createHash("sha256");
   private readonly source = createHash("sha256");
   private readonly commands: Command[] = [];
+  private readonly quals: QualRecord[] = [];
   private readonly faults: InputFile["faults"] = [];
   private first = true;
   private head: Header | null = null;
@@ -118,7 +185,11 @@ export class FileAdmission {
           throw new Error("too many commands");
         }
         this.body.update(event.payload);
-        this.commands.push(action(value, proof));
+        if (isQualRecordKind(value.kind)) {
+          this.quals.push(qualRecord(value, proof));
+        } else {
+          this.commands.push(action(value, proof));
+        }
       }
     } catch (error) {
       this.fault("schema", proof, error);
@@ -149,7 +220,8 @@ export class FileAdmission {
     if (!this.closed) this.fault("missing_close");
     if (!this.head) this.fault("missing_header");
     return this.final = {
-      name: this.fileName, header: this.head, commands: this.commands, faults: this.faults,
+      name: this.fileName, header: this.head, commands: this.commands, quals: this.quals,
+      faults: this.faults,
       size: this.size, hash: this.source.digest("hex"), complete: this.faults.length === 0,
     };
   }

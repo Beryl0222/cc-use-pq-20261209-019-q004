@@ -1,7 +1,13 @@
 import { createHash } from "node:crypto";
-import { allocate, type DivisionList } from "../field/admissions.js";
+import type { DivisionList } from "../field/admissions.js";
 import { replay, type Register } from "../field/register.js";
 import { count, readRules, shape, token, type Rules } from "../field/rules.js";
+import {
+  archiveQualifiers,
+  planQualifiers,
+  type QualifierArchiveRow,
+  type QualifierReport,
+} from "../field/qualifiers.js";
 import { buildDraw, type Match } from "./draw.js";
 import { readWithdrawals, reviseLists, type Change, type Withdrawal } from "./withdrawals.js";
 import type { InputFile } from "../wire/edition-file.js";
@@ -12,6 +18,9 @@ export interface Inspection {
   files: { name: string; faults: InputFile["faults"] }[];
   lists: DivisionList[];
   draw: Match[];
+  /** 本次办理使用的截点分钟；资格结算只采纳到达分钟不晚于它的结果。 */
+  cutoff: number;
+  qualifiers: QualifierReport;
 }
 
 export interface Sheet {
@@ -24,6 +33,8 @@ export interface Sheet {
   sources: Register["sources"];
   lists: DivisionList[];
   draw: Match[];
+  /** 资格位在本档案截点的最终依据（待定/冲突/确认/逾期转候补均如实记录）。 */
+  qualifiers: QualifierArchiveRow[];
   withdrawals: Withdrawal[];
   changes: Change[];
 }
@@ -57,15 +68,19 @@ export function digest(value: unknown): string {
   return createHash("sha256").update(stableJSON(value)).digest("hex");
 }
 
-export function inspect(rawRules: unknown, files: InputFile[]): Inspection {
+export function inspect(rawRules: unknown, files: InputFile[], cutoff?: number): Inspection {
   const rules = readRules(rawRules);
   const register = replay(rules, files);
-  const lists = allocate(rules, register);
+  const minute = cutoff ?? 1440;
+  const planned = planQualifiers(rules, register, minute);
+  const lists = planned.lists;
   return {
     rules,
     register,
     lists,
     draw: lists.flatMap(buildDraw),
+    cutoff: planned.cutoff,
+    qualifiers: planned.report,
     files: register.sources
       .map(source => ({ name: source.name, faults: files.find(file => file.name === source.name)!.faults })),
   };
@@ -86,6 +101,12 @@ export function issue(report: Inspection, name: unknown, at: unknown): Release {
   if (!report.register.ready) {
     throw new Error("source material cannot be issued");
   }
+  // 档案一律按签发分钟这个截点重新结算资格位，保证档案与其 minute 可互相复算。
+  const planned = planQualifiers(report.rules, report.register, minute);
+  if (planned.report.blocked) {
+    throw new Error("source material cannot be issued: qualification version conflict needs the desk");
+  }
+  const lists = planned.lists;
   return sealed({
     schema: 1,
     event: report.rules.event,
@@ -94,8 +115,9 @@ export function issue(report: Inspection, name: unknown, at: unknown): Release {
     parent: null,
     rules: report.rules,
     sources: report.register.sources,
-    lists: report.lists,
-    draw: report.draw,
+    lists,
+    draw: lists.flatMap(buildDraw),
+    qualifiers: archiveQualifiers(lists),
     withdrawals: [],
     changes: [],
   });
@@ -129,6 +151,7 @@ export function revise(
     parent: original.digest,
     lists,
     draw: lists.flatMap(buildDraw),
+    qualifiers: archiveQualifiers(lists),
     withdrawals,
     changes,
   });

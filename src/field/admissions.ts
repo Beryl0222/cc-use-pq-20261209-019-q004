@@ -1,11 +1,36 @@
 import type { Entry, Register } from "./register.js";
 import { order, type Division, type Lane, type Rules } from "./rules.js";
+import type { Evidence } from "../wire/edition-file.js";
+
+export type SeatOrigin = Lane | "qualifier";
+
+export type QualifierSeatState = "pending" | "confirmed" | "expired" | "conflict";
+
+export interface SeatQualifier {
+  /** 资格场号。 */
+  match: string;
+  /** 配置的确认截止分钟。 */
+  deadline: number;
+  /** 该位置在本次办理截点的状态。 */
+  state: QualifierSeatState;
+  /** 采用的结果版本（已确认时）。 */
+  version: number | null;
+  /** 采用结果的到达分钟（已确认时）。 */
+  at: number | null;
+  /** 资格结果记录的字节范围证据（已确认时）。 */
+  evidence: Evidence | null;
+  /** 未能确认时的可查原因代码。 */
+  reason: string | null;
+  /** 截止转普通候补后实际上位的候补编号。 */
+  convertedBy: string | null;
+}
 
 export type Seat = {
   number: number;
-  origin: Lane;
+  origin: SeatOrigin;
   id: string | null;
   entry: Entry | null;
+  qualifier?: SeatQualifier | null;
 };
 
 export type Reserve = {
@@ -26,7 +51,7 @@ export function compareRank(a: Entry, b: Entry): number {
   return a.rank - b.rank || a.at - b.at || order(a.id, b.id);
 }
 
-function seat(number: number, origin: Lane, entry: Entry | undefined): Seat {
+function seat(number: number, origin: SeatOrigin, entry: Entry | undefined): Seat {
   return {
     number,
     origin,
@@ -35,7 +60,7 @@ function seat(number: number, origin: Lane, entry: Entry | undefined): Seat {
   };
 }
 
-function group(entries: Entry[], division: string): Map<Lane, Entry[]> {
+export function groupLanes(entries: Entry[], division: string): Map<Lane, Entry[]> {
   const result: Map<Lane, Entry[]> = new Map([
     ["direct", []],
     ["protected", []],
@@ -70,7 +95,7 @@ function take(
 }
 
 export function allocateDivision(rule: Division, entries: Entry[]): DivisionList {
-  const pools = group(entries, rule.id);
+  const pools = groupLanes(entries, rule.id);
   const direct = pools.get("direct")!;
   const protectedPool = pools.get("protected")!;
   const invited = pools.get("invite")!;

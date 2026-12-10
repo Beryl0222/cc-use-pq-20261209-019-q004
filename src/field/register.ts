@@ -1,4 +1,4 @@
-import type { Command, Evidence, Header, InputFile } from "../wire/edition-file.js";
+import type { Command, Evidence, Header, InputFile, QualRecord } from "../wire/edition-file.js";
 import { order, type Division, type Rules } from "./rules.js";
 
 export type Entry = Extract<Command,{action:"enter"}> & { issuer: string };
@@ -23,19 +23,24 @@ export interface Outcome {
   evidence: Evidence;
   before: Evidence | null;
 }
+export interface QualWork {
+  source: Header;
+  record: QualRecord;
+}
 export interface Register {
   ready: boolean;
   sources: Source[];
   issuersMissing: string[];
   active: Entry[];
   outcomes: Outcome[];
+  qualWork: QualWork[];
 }
 
 interface Work {
   source: Header;
   command: Command;
 }
-function groupFiles(rules: Rules, files: InputFile[]): { work: Work[]; sources: Source[] } {
+function groupFiles(rules: Rules, files: InputFile[]): { work: Work[]; qualWork: QualWork[]; sources: Source[] } {
   const list = files.slice().sort((a, b) => order(a.name, b.name));
   if (new Set(list.map(file => file.name)).size !== list.length) {
     throw new Error("each original must use a unique label");
@@ -45,7 +50,7 @@ function groupFiles(rules: Rules, files: InputFile[]): { work: Work[]; sources: 
   for (const file of list) {
     const h = file.header;
     const row: Source = { name: file.name, issuer: h?.issuer ?? null, edition: h?.edition ?? null,
-      state: "unclosed", sha256: file.hash, size: file.size, rows: file.commands.length };
+      state: "unclosed", sha256: file.hash, size: file.size, rows: file.commands.length + file.quals.length };
     index.set(file.name, row);
     if (!file.complete || !h) continue;
     if (h.event !== rules.event || !rules.issuers.includes(h.issuer)) {
@@ -59,6 +64,7 @@ function groupFiles(rules: Rules, files: InputFile[]): { work: Work[]; sources: 
   }
 
   const work: Work[] = [];
+  const qualWork: QualWork[] = [];
   for (const group of versions.values()) {
     const first = group[0];
     if (group.some(file => file.hash !== first.hash)) {
@@ -68,8 +74,9 @@ function groupFiles(rules: Rules, files: InputFile[]): { work: Work[]; sources: 
     index.get(first.name)!.state = "accepted";
     for (const file of group.slice(1)) index.get(file.name)!.state = "duplicate";
     for (const command of first.commands) work.push({ source: first.header!, command });
+    for (const record of first.quals) qualWork.push({ source: first.header!, record });
   }
-  return { work, sources: [...index.values()] };
+  return { work, qualWork, sources: [...index.values()] };
 }
 
 type Current = { version: number; entry: Entry | null; issuer: string; last: Evidence };
@@ -121,7 +128,7 @@ function versionKey(row: Command): string {
 }
 
 export function replay(rules: Rules, input: InputFile[]): Register {
-  const { work, sources } = groupFiles(rules,input);
+  const { work, qualWork, sources } = groupFiles(rules,input);
   const counts = new Map<string, number>();
   for (const { command } of work) {
     const key = versionKey(command);
@@ -135,5 +142,5 @@ export function replay(rules: Rules, input: InputFile[]): Register {
   const issuersMissing = rules.issuers.filter(issuer => !accounted.has(issuer));
   const ready = !issuersMissing.length && sources.every(row => row.state === "accepted" || row.state === "duplicate")
     && outcomes.every(row => row.status !== "ambiguous_version");
-  return { sources, issuersMissing, ready, outcomes, active: desk.active() };
+  return { sources, issuersMissing, ready, outcomes, active: desk.active(), qualWork };
 }

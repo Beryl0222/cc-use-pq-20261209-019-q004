@@ -15,6 +15,12 @@ export interface SeatOriginal {
   source: Source;
   evidence: Evidence;
   record: unknown;
+  qualifier?: {
+    match: string;
+    source: Source;
+    evidence: Evidence;
+    record: unknown;
+  };
 }
 
 function locate(release: Release, division: string, position: number) {
@@ -71,7 +77,7 @@ async function verifyRange(path: string, original: Source, evidence: Evidence): 
   }
 }
 
-function verifyRecord(bytes: Buffer, evidence: Evidence, id: string, division: string): unknown {
+function verifyRecord(bytes: Buffer, evidence: Evidence): unknown {
   const events: RecordEvent[] = [];
   const reader = new RecordReader(event => events.push(event));
   reader.push(bytes);
@@ -80,9 +86,26 @@ function verifyRecord(bytes: Buffer, evidence: Evidence, id: string, division: s
   if (events.length !== 1 || row.kind !== "value" || row.span.sha256 !== evidence.sha256) {
     throw new Error("original does not confirm the cited record");
   }
-  const fields = row.json as Partial<{ id: string; division: string; kind: string }> | null;
+  return row.json;
+}
+
+function verifyEntryRecord(json: unknown, evidence: Evidence, id: string, division: string): unknown {
+  const fields = json as Partial<{ id: string; division: string; kind: string }> | null;
   if (!fields || fields.id !== id || fields.division !== division || fields.kind !== "enter") {
     throw new Error("cited record belongs to another entry");
+  }
+  return fields;
+}
+
+function verifyQualRecord(json: unknown, evidence: Evidence, match: string, winner: string): unknown {
+  const fields = json as Partial<{
+    kind: string; match: string; matchId: string; winner: string; winnerId: string; id: string;
+  }> | null;
+  const recordMatch = fields?.match ?? fields?.matchId;
+  const recordWinner = fields?.winner ?? fields?.winnerId ?? fields?.id;
+  if (!fields || typeof fields.kind !== "string" || !fields.kind.startsWith("qual") ||
+      recordMatch !== match || recordWinner !== winner) {
+    throw new Error("cited qualification record belongs to another result");
   }
   return fields;
 }
@@ -102,12 +125,34 @@ export async function seatOriginal(
     throw new Error("manifest is missing the cited original");
   }
   const bytes = await verifyRange(join(dirname(manifestPath), material.path), source, evidence);
-  const record = verifyRecord(bytes, evidence, seat.id!, key);
-  return {
+  const record = verifyEntryRecord(verifyRecord(bytes, evidence), evidence, seat.id!, key);
+  const result: SeatOriginal = {
     id: seat.id!,
     division: key,
     source,
     evidence,
     record,
   };
+  const qualEvidence = seat.qualifier?.evidence ?? null;
+  if (qualEvidence && seat.qualifier?.state === "confirmed" && seat.id) {
+    const qualSource = release.sheet.sources.find(row => row.name === qualEvidence.name);
+    if (!qualSource || qualSource.state !== "accepted") {
+      throw new Error("qualification basis has no accepted original");
+    }
+    const qualMaterial = items.find(row => row.name === qualSource.name);
+    if (!qualMaterial) {
+      throw new Error("manifest is missing the qualification original");
+    }
+    const qualBytes = await verifyRange(
+      join(dirname(manifestPath), qualMaterial.path), qualSource, qualEvidence,
+    );
+    const qualJson = verifyRecord(qualBytes, qualEvidence);
+    result.qualifier = {
+      match: seat.qualifier.match,
+      source: qualSource,
+      evidence: qualEvidence,
+      record: verifyQualRecord(qualJson, qualEvidence, seat.qualifier.match, seat.id),
+    };
+  }
+  return result;
 }

@@ -2,12 +2,21 @@ import type { Entry, Outcome, Register, Source } from "../field/register.js";
 import { order, token } from "../field/rules.js";
 import type { Evidence } from "../wire/edition-file.js";
 import type { Inspection, Release } from "./snapshot.js";
+import type { QualOutcome } from "../field/qualifiers.js";
 
 export interface Position {
   number: number;
   placement: "seat" | "reserve";
   evidence: Evidence;
   citation: string | null;
+  qualifier: {
+    match: string;
+    state: string;
+    version: number | null;
+    at: number | null;
+    evidence: Evidence | null;
+    reason: string | null;
+  } | null;
 }
 
 export interface Trace {
@@ -15,6 +24,7 @@ export interface Trace {
   division: string;
   current: Position | null;
   actions: Outcome[];
+  qualResults: QualOutcome[];
   priorMaterials: Source[];
 }
 
@@ -46,6 +56,7 @@ export function trace(report: Inspection, who: unknown, group: unknown): Trace {
   const current = list.seats.find(value => value.id === id);
   const reserve = list.reserves.find(value => value.entry.id === id);
   const actions = report.register.outcomes.filter(row => row.id === id && row.division === division);
+  const qualResults = report.qualifiers.outcomes.filter(row => row.winner === id);
   const entry = current?.entry ?? reserve?.entry;
   let position: Position | null = null;
   if (entry) {
@@ -54,6 +65,14 @@ export function trace(report: Inspection, who: unknown, group: unknown): Trace {
       placement: current ? "seat" : "reserve",
       evidence: entry.evidence,
       citation: entry.citation,
+      qualifier: current?.qualifier ? {
+        match: current.qualifier.match,
+        state: current.qualifier.state,
+        version: current.qualifier.version,
+        at: current.qualifier.at,
+        evidence: current.qualifier.evidence,
+        reason: current.qualifier.reason,
+      } : null,
     };
   }
   return {
@@ -61,6 +80,7 @@ export function trace(report: Inspection, who: unknown, group: unknown): Trace {
     division,
     current: position,
     actions,
+    qualResults,
     priorMaterials: findPriorMaterials(report.register.sources, actions, entry),
   };
 }

@@ -6,7 +6,7 @@ import { credits, sourceIssues, trace } from "./editions/evidence.js";
 import { seatOriginal } from "./editions/original-span.js";
 import { publishJSON, readJSON, readMaterials } from "./editions/files.js";
 import { append, inspect, issue, readDocument, type Inspection } from "./editions/snapshot.js";
-import { count, token } from "./field/rules.js";
+import { count, MAX_MINUTE, token } from "./field/rules.js";
 
 const options = {
   rules: { type: "string" },
@@ -14,6 +14,8 @@ const options = {
   width: { type: "string", default: "65536" },
   name: { type: "string" },
   minute: { type: "string" },
+  at: { type: "string" },
+  cutoff: { type: "string" },
   out: { type: "string" },
   chain: { type: "string" },
   withdrawals: { type: "string" },
@@ -41,44 +43,68 @@ function integer(value: string, label: string): number {
   return Number(value);
 }
 
+function cutoffFromArgs(args: Arguments): number | undefined {
+  const value = args.minute ?? args.cutoff ?? args.at;
+  if (value === undefined) {
+    return undefined;
+  }
+  return count(integer(value, "minute"), "minute", 0, 100_000);
+}
+
 async function originals(args: Arguments) {
   return readMaterials(requireOption(args, "sources"), integer(args.width!, "width"));
 }
 
-async function loadInspection(args: Arguments): Promise<Inspection> {
+async function loadInspection(args: Arguments, cutoff?: number): Promise<Inspection> {
   const rules = await readJSON(requireOption(args, "rules"));
-  return inspect(rules, await originals(args));
+  return inspect(rules, await originals(args), cutoff);
 }
 
 function write(data: unknown): void {
   process.stdout.write(JSON.stringify(data, null, 2) + "\n");
 }
 
-const commands = ["preview", "trace", "issue", "withdraw", "verify", "compare", "credits", "original"];
+const commands = [
+  "preview", "trace", "issue", "withdraw", "verify", "compare", "credits", "original",
+  "qualifiers", "qualifier", "qual", "qualify",
+];
+
+function reportExit(report: Inspection): number {
+  return report.register.ready && !report.qualifiers.blocked ? 0 : 2;
+}
 
 export async function run(argv: string[]): Promise<number> {
   const [command, ...tail] = argv;
   if (!commands.includes(command)) {
-    throw new Error("select an operation: " + commands.join(", "));
+    throw new Error("select an operation: " + commands.filter(name => !["qualifier", "qual", "qualify"].includes(name)).join(", "));
   }
   const { values: args } = parseArgs({ args: tail, options, allowPositionals: false });
   if (command === "preview") {
-    const report = await loadInspection(args);
+    const report = await loadInspection(args, cutoffFromArgs(args) ?? MAX_MINUTE);
+    const issues = [...sourceIssues(report.register), ...report.qualifiers.issues]
+      .sort((a, b) => a.reason < b.reason ? -1 : a.reason > b.reason ? 1 : 0);
     write({
       report,
-      issues: sourceIssues(report.register),
+      issues,
+      qualifiers: report.qualifiers,
       notices: report.draw.map(drawNotice),
     });
-    return report.register.ready ? 0 : 2;
+    return reportExit(report);
   }
   if (command === "trace") {
-    const report = await loadInspection(args);
+    const report = await loadInspection(args, cutoffFromArgs(args) ?? MAX_MINUTE);
     write(trace(report, requireOption(args, "entrant"), requireOption(args, "division")));
-    return report.register.ready ? 0 : 2;
+    return reportExit(report);
+  }
+  if (command === "qualifiers" || command === "qualifier" || command === "qual" || command === "qualify") {
+    const report = await loadInspection(args, cutoffFromArgs(args) ?? MAX_MINUTE);
+    write(report.qualifiers);
+    return reportExit(report);
   }
   if (command === "issue") {
-    const report = await loadInspection(args);
-    const release = issue(report, requireOption(args, "name"), integer(requireOption(args, "minute"), "minute"));
+    const minute = integer(requireOption(args, "minute"), "minute");
+    const report = await loadInspection(args, minute);
+    const release = issue(report, requireOption(args, "name"), minute);
     await publishJSON(requireOption(args, "out"), { releases: [release] });
     write({ name: release.sheet.name, digest: release.digest });
     return 0;

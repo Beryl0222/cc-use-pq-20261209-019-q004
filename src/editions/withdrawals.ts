@@ -75,7 +75,11 @@ function reviseDivision(
       });
       continue;
     }
-    const best = firstReserve(reserves, current.origin, proposed);
+    const best = firstReserve(
+      reserves,
+      current.origin === "qualifier" ? "direct" : current.origin,
+      proposed,
+    );
     seats = seats.map(seat => seat.number === current.number ?
       withReplacement(seat, best?.entry ?? null) : seat);
     if (best) {
